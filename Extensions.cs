@@ -464,6 +464,76 @@ namespace AppDock
             new ExtensionWindow(this, env, "app_" + app.Config.Id, url, $"{cfg.Name} – {app.Config.Name}", options || m?.Popup == null).Show();
         }
 
+        /// <summary>
+        /// Copies an extension's sign-in from the app you have open to every other app: the website login
+        /// (cookies for the extension's own sites, e.g. grammarly.com) goes into each app's storage, then the
+        /// extension is reloaded there so it signs itself in. Everything stays on this PC.
+        /// </summary>
+        async Task ShareExtensionSignIn(ExtensionConfig cfg)
+        {
+            var from = current?.Web?.CoreWebView2 != null ? current : null;
+            if (from == null || env == null) { Dialog.Info(this, "Open an app first", $"Open the app where {cfg.Name} is signed in, then try again."); return; }
+            var sites = ExtensionStore.ReadManifest(ExtensionStore.PathOf(cfg))?.Sites ?? new List<string>();
+            if (sites.Count == 0) { Dialog.Info(this, cfg.Name, "This extension has no website sign-in to share."); return; }
+            var others = settings.Services.Where(x => x.Id != from.Config.Id).ToList();
+            if (others.Count == 0) return;
+            if (!Dialog.Confirm(this, $"Use {cfg.Name}'s sign-in in all apps?",
+                $"Copies the {cfg.Name} sign-in from {from.Config.Name} to your other {others.Count} app{(others.Count == 1 ? "" : "s")}, replacing any {cfg.Name} sign-in they have. It stays on this PC.", "Copy sign-in")) return;
+
+            // collect the source cookies for the extension's sites
+            var cookies = new Dictionary<string, CoreWebView2Cookie>();
+            foreach (var site in sites)
+                foreach (var url in new[] { $"https://{site}/", $"https://www.{site}/", $"https://auth.{site}/", $"https://app.{site}/" })
+                    foreach (var c in await from.Web.CoreWebView2.CookieManager.GetCookiesAsync(url))
+                        cookies[c.Domain + "|" + c.Path + "|" + c.Name] = c;
+            if (cookies.Count == 0) { Dialog.Info(this, "Not signed in here", $"{from.Config.Name} has no {cfg.Name} sign-in to copy. Sign in to {cfg.Name} in this app first."); return; }
+
+            int done = 0; var failed = new List<string>();
+            foreach (var app in others)
+            {
+                Window host = null;
+                try
+                {
+                    // use the app's own view if it's awake, otherwise a hidden one on its storage
+                    var core = views.FirstOrDefault(v => v.Config.Id == app.Id)?.Web?.CoreWebView2;
+                    if (core == null)
+                    {
+                        var wv = new WebView2();
+                        host = new Window { Width = 1, Height = 1, Left = -10000, Top = -10000, WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Content = wv };
+                        host.Show();
+                        var opts = env.CreateCoreWebView2ControllerOptions();
+                        opts.ProfileName = "app_" + app.Id;
+                        await wv.EnsureCoreWebView2Async(env, opts);
+                        core = wv.CoreWebView2;
+                    }
+                    var cm = core.CookieManager;
+                    foreach (var c in cookies.Values)
+                    {
+                        var n = cm.CreateCookie(c.Name, c.Value, c.Domain, c.Path);
+                        n.IsHttpOnly = c.IsHttpOnly; n.IsSecure = c.IsSecure; n.SameSite = c.SameSite;
+                        if (!c.IsSession) n.Expires = c.Expires;
+                        cm.AddOrUpdateCookie(n);
+                    }
+                    // reload the extension in that app so it picks up the sign-in
+                    var ext = (await core.Profile.GetBrowserExtensionsAsync()).FirstOrDefault(x => x.Id == cfg.RuntimeId);
+                    if (ext != null) await ext.RemoveAsync();
+                    if (cfg.Enabled && Directory.Exists(ExtensionStore.PathOf(cfg)))
+                    {
+                        var re = await core.Profile.AddBrowserExtensionAsync(ExtensionStore.PathOf(cfg));
+                        if (cfg.RuntimeId != re.Id) { cfg.RuntimeId = re.Id; cfg.RuntimeName = re.Name; settings.Save(); }
+                    }
+                    if (host != null) await Task.Delay(8000);  // give the extension time to sign in before closing
+                    done++;
+                }
+                catch { failed.Add(app.Name); }
+                finally { host?.Close(); }
+            }
+            Dialog.Info(this, failed.Count == 0 ? "Sign-in copied" : "Sign-in partly copied",
+                $"{cfg.Name} should be signed in in {done} more app{(done == 1 ? "" : "s")} within a few seconds." +
+                (failed.Count > 0 ? $" Couldn't copy to: {string.Join(", ", failed)}." : "") +
+                $" If an app still shows Sign in, open {cfg.Name} there and sign in once.");
+        }
+
         /// <summary>The puzzle-piece menu in the header.</summary>
         void ShowExtensionsMenu(FrameworkElement anchor)
         {
@@ -488,6 +558,12 @@ namespace AppDock
                 m.Items.Add(item);
             }
             m.Items.Add(new Separator { Style = Ui.St("Sep") });
+            if (current != null && settings.Services.Count > 1)
+                foreach (var e in on.Where(x => ExtensionStore.ReadManifest(ExtensionStore.PathOf(x))?.Sites?.Count > 0))
+                {
+                    var ext = e;
+                    m.Items.Add(MakeMenuItem("\uE8EE", $"Use {e.Name} sign-in from {current.Config.Name} in all apps", () => _ = ShareExtensionSignIn(ext)));
+                }
             m.Items.Add(MakeMenuItem("\uE713", "Manage extensions…", () => ShowSettings("Extensions")));
             m.IsOpen = true;
         }
@@ -531,6 +607,8 @@ namespace AppDock
                     actions.Children.Add(Ui.IconBtn("\uE8A7", "Open (in the app you have open)", () => OpenExtension(ext, false), 13));
                 if (m?.Options != null)
                     actions.Children.Add(Ui.IconBtn("\uE713", "Extension options", () => OpenExtension(ext, true), 13));
+                if (m?.Sites?.Count > 0 && settings.Services.Count > 1)
+                    actions.Children.Add(Ui.IconBtn("\uE8EE", "Use this sign-in in all apps", () => _ = ShareExtensionSignIn(ext), 13));
                 var tg = Ui.Toggle(e.Enabled, async v => { ext.Enabled = v; settings.Save(); await SyncExtensionsEverywhere(); ShowReloadHint(); });
                 tg.Margin = new Thickness(8, 0, 4, 0);
                 actions.Children.Add(tg);
