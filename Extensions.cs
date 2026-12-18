@@ -168,8 +168,62 @@ namespace AppDock
             var dest = System.IO.Path.Combine(Folder, id);
             if (Directory.Exists(dest)) Directory.Delete(dest, true);
             CopyDir(sourceDir, dest, top: true);
+            ApplyCompat(dest);
             return new ExtensionConfig { Id = id, Name = m.Name, Version = m.Version, Source = source };
         }
+
+        const string CompatFile = "appdock-compat.js", CompatWorker = "appdock-sw.js";
+
+        /// <summary>
+        /// The engine (WebView2) creates tabs for extensions but hands back no tab from chrome.tabs.create,
+        /// which breaks sign-in flows like Grammarly's. AppDock adds a tiny script to its own copy of the extension
+        /// that waits for the new tab and returns it. Returns true if the copy was changed.
+        /// </summary>
+        public static bool ApplyCompat(string dir)
+        {
+            try
+            {
+                var path = System.IO.Path.Combine(dir, "manifest.json");
+                var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as System.Text.Json.Nodes.JsonObject;
+                var bg = root?["background"] as System.Text.Json.Nodes.JsonObject;
+                var worker = bg?["service_worker"]?.GetValue<string>();
+                if (worker == null) return false;
+                File.WriteAllText(System.IO.Path.Combine(dir, CompatFile), CompatScript);
+                if (worker == CompatWorker) return false;
+                bool module = bg["type"]?.GetValue<string>() == "module";
+                var orig = worker.TrimStart('/');
+                File.WriteAllText(System.IO.Path.Combine(dir, CompatWorker), module
+                    ? $"// Added by AppDock: compatibility fixes, then the extension's own worker.\nimport './{CompatFile}';\nimport './{orig}';\n"
+                    : $"// Added by AppDock: compatibility fixes, then the extension's own worker.\nimportScripts('{CompatFile}', '{orig}');\n");
+                bg["service_worker"] = CompatWorker;
+                File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        const string CompatScript = @"// Added by AppDock. chrome.tabs.create resolves without a tab in WebView2; wait for the tab it opened.
+(() => {
+  if (!self.chrome || !chrome.tabs || !chrome.tabs.create || chrome.tabs.create.__appdock) return;
+  const original = chrome.tabs.create.bind(chrome.tabs);
+  const create = function (props, callback) {
+    const result = new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => { if (settled) return; settled = true; chrome.tabs.onCreated.removeListener(onCreated); clearTimeout(timer); fn(value); };
+      const onCreated = tab => finish(resolve, tab);
+      const timer = setTimeout(() => finish(resolve, undefined), 15000);
+      chrome.tabs.onCreated.addListener(onCreated);
+      try {
+        Promise.resolve(original(props)).then(tab => { if (tab && tab.id != null) finish(resolve, tab); }, err => finish(reject, err));
+      } catch (err) { finish(reject, err); }
+    });
+    if (typeof callback === 'function') { result.then(t => callback(t), () => callback(undefined)); return; }
+    return result;
+  };
+  create.__appdock = true;
+  chrome.tabs.create = create;
+})();
+";
 
         static void CopyDir(string src, string dst, bool top)
         {
@@ -258,10 +312,19 @@ namespace AppDock
     public partial class MainWindow
     {
         /// <summary>Makes an app's browser profile match the extension list: adds new ones, turns them on or off, removes old ones.</summary>
+        static HashSet<string> compatChanged;               // extension ids whose copy was just updated
+        static readonly HashSet<string> compatReloaded = new HashSet<string>();  // profile|id already reloaded
+
         async Task SyncExtensions(CoreWebView2 core)
         {
             try
             {
+                if (compatChanged == null)
+                {
+                    compatChanged = new HashSet<string>();
+                    foreach (var cfg in settings.Extensions)
+                        if (Directory.Exists(ExtensionStore.PathOf(cfg)) && ExtensionStore.ApplyCompat(ExtensionStore.PathOf(cfg))) compatChanged.Add(cfg.Id);
+                }
                 var installed = (await core.Profile.GetBrowserExtensionsAsync()).ToList();
                 bool changed = false;
                 foreach (var cfg in settings.Extensions)
@@ -276,7 +339,15 @@ namespace AppDock
                     else
                     {
                         installed.Remove(match);
-                        if (match.IsEnabled != cfg.Enabled) await match.EnableAsync(cfg.Enabled);
+                        if (compatChanged.Contains(cfg.Id) && compatReloaded.Add(core.Profile.ProfileName + "|" + cfg.Id))
+                        {
+                            // load the updated copy in this app
+                            await match.RemoveAsync();
+                            var re = await core.Profile.AddBrowserExtensionAsync(ExtensionStore.PathOf(cfg));
+                            if (cfg.RuntimeId != re.Id) { cfg.RuntimeId = re.Id; cfg.RuntimeName = re.Name; changed = true; }
+                            if (!cfg.Enabled) await re.EnableAsync(false);
+                        }
+                        else if (match.IsEnabled != cfg.Enabled) await match.EnableAsync(cfg.Enabled);
                     }
                 }
                 // anything left was removed from AppDock
@@ -300,60 +371,60 @@ namespace AppDock
         }
 
         /// <summary>
-        /// An extension's sign-in (e.g. Grammarly) opens in an AppDock pop-up that shares the app's storage.
-        /// The engine can't hand the extension its sign-in tab, so the extension can't take the result directly;
-        /// instead you sign in to the extension's website here, and the extension notices the new login and
-        /// signs itself in silently (the same thing it does when you sign in on its website in Chrome).
+        /// An extension's sign-in (e.g. Grammarly) opens in an AppDock pop-up that is the extension's own tab:
+        /// you log in there, the page returns to https://&lt;extension-id&gt;.chromiumapp.org/, the extension
+        /// reads the result from its tab and closes it.
         /// </summary>
-        internal static void OpenSignInWindow(Window owner, CoreWebView2Environment env, string profileName, CoreWebView2NewWindowRequestedEventArgs e)
+        internal static async void OpenSignInWindow(Window owner, CoreWebView2Environment env, string profileName, CoreWebView2NewWindowRequestedEventArgs e)
         {
-            var authUrl = e.Uri;
-            e.Handled = true;
-            var w = new Window
+            var deferral = e.GetDeferral();
+            Window w = null;
+            try
             {
-                Title = "Sign in", Width = 500, Height = 720, Owner = owner,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = owner?.Icon
-            };
-            w.SetResourceReference(Window.BackgroundProperty, "Bg");
-            var wv = new WebView2();
-            var done = new Border { Padding = new Thickness(28), Visibility = Visibility.Collapsed };
-            done.SetResourceReference(Border.BackgroundProperty, "Bg");
-            var doneText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            doneText.Children.Add(Ui.Text("You're signed in", 18, "Text", FontWeights.SemiBold, true));
-            doneText.Children.Add(new Border { Height = 8 });
-            doneText.Children.Add(Ui.Text("The extension picks up your account in a few seconds. This window closes by itself.", 13, "Muted", wrap: true));
-            done.Child = doneText;
-            var grid = new Grid();
-            grid.Children.Add(wv);
-            grid.Children.Add(done);
-            w.Content = grid;
-            w.Loaded += async (o, a) =>
-            {
-                try
+                w = new Window
                 {
-                    var opts = env.CreateCoreWebView2ControllerOptions();
-                    opts.ProfileName = profileName;
-                    await wv.EnsureCoreWebView2Async(env, opts);
-                    var core = wv.CoreWebView2;
-                    core.Settings.IsStatusBarEnabled = false;
-                    core.DocumentTitleChanged += (s, x) => w.Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "Sign in" : core.DocumentTitle;
-                    core.WindowCloseRequested += (s, x) => w.Close();
-                    // after a successful login the page heads back to https://<extension-id>.chromiumapp.org/: stop there
-                    core.NavigationStarting += (s, x) =>
-                    {
-                        if (!Icons.Host(x.Uri).EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) return;
-                        x.Cancel = true;
-                        wv.Visibility = Visibility.Hidden;
-                        done.Visibility = Visibility.Visible;
-                        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-                        t.Tick += (s2, x2) => { t.Stop(); w.Close(); };
-                        t.Start();
-                    };
-                    core.Navigate(authUrl);
-                }
-                catch (Exception ex) { Dialog.Info(owner, "Couldn't open the sign-in page", ex.Message); w.Close(); }
-            };
-            w.Show();
+                    Title = "Sign in", Width = 500, Height = 720, Owner = owner,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = owner?.Icon
+                };
+                w.SetResourceReference(Window.BackgroundProperty, "Bg");
+                var wv = new WebView2();
+                var finishing = new Border { Padding = new Thickness(28), Visibility = Visibility.Collapsed };
+                finishing.SetResourceReference(Border.BackgroundProperty, "Bg");
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(Ui.Text("Finishing sign-in…", 18, "Text", FontWeights.SemiBold, true));
+                info.Children.Add(new Border { Height = 8 });
+                var detail = Ui.Text("This window closes by itself in a moment.", 13, "Muted", wrap: true);
+                info.Children.Add(detail);
+                finishing.Child = info;
+                var grid = new Grid();
+                grid.Children.Add(wv);
+                grid.Children.Add(finishing);
+                w.Content = grid;
+                w.Show();
+
+                var opts = env.CreateCoreWebView2ControllerOptions();
+                opts.ProfileName = profileName;
+                await wv.EnsureCoreWebView2Async(env, opts);
+                var core = wv.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+                core.DocumentTitleChanged += (s, x) => w.Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "Sign in" : core.DocumentTitle;
+                // the extension closes its tab once it has the result
+                core.WindowCloseRequested += (s, x) => w.Close();
+                core.NavigationStarting += (s, x) =>
+                {
+                    if (!Icons.Host(x.Uri).EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) return;
+                    // let it "load" (it can't) so the extension sees the address; just hide the error page
+                    wv.Visibility = Visibility.Hidden;
+                    finishing.Visibility = Visibility.Visible;
+                    var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+                    t.Tick += (s2, x2) => { t.Stop(); detail.Text = "If the extension still says you're signed out, close this window and choose Sign in again."; };
+                    t.Start();
+                };
+                e.NewWindow = core;
+                e.Handled = true;
+            }
+            catch (Exception ex) { e.Handled = true; w?.Close(); Dialog.Info(owner, "Couldn't open the sign-in page", ex.Message); }
+            finally { deferral.Complete(); }
         }
 
         /// <summary>True if the link goes to the website of an extension you added (e.g. grammarly.com).</summary>
