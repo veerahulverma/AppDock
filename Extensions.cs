@@ -299,33 +299,107 @@ namespace AppDock
             return q.IndexOf("redirect_uri=https://", StringComparison.OrdinalIgnoreCase) >= 0 && q.IndexOf(".chromiumapp.org", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        /// <summary>Opens an extension's sign-in page in a small AppDock window that shares the app's profile, so the extension sees the result.</summary>
+        /// <summary>
+        /// Runs an extension's sign-in in your default browser (where you may already be signed in).
+        /// The browser ends on https://&lt;extension-id&gt;.chromiumapp.org/?code=…, which only AppDock can hand back
+        /// to the extension: you copy that address, AppDock sees it on the clipboard and finishes the sign-in.
+        /// A small AppDock window stands in for the extension's sign-in tab meanwhile.
+        /// </summary>
         internal static async void OpenSignInWindow(Window owner, CoreWebView2Environment env, string profileName, CoreWebView2NewWindowRequestedEventArgs e)
         {
+            var authUrl = e.Uri;
             var deferral = e.GetDeferral();
+            Window w = null;
             try
             {
-                var w = new Window
+                var redirect = RedirectBase(authUrl);
+                w = new Window
                 {
-                    Title = "Sign in", Width = 520, Height = 720, Owner = owner,
+                    Title = "Sign in with your browser", Width = 460, Height = 400, Owner = owner, ResizeMode = ResizeMode.NoResize,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = owner?.Icon
                 };
                 w.SetResourceReference(Window.BackgroundProperty, "Bg");
-                var wv = new WebView2();
-                w.Content = wv;
+                var wv = new WebView2 { Width = 1, Height = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                var status = Ui.Text("", 13, "Muted", wrap: true);
+                var paste = Ui.Input("");
+                var panel = new StackPanel { Margin = new Thickness(24) };
+                panel.Children.Add(Ui.Text("Finish signing in in your browser", 17, "Text", FontWeights.SemiBold, true));
+                panel.Children.Add(new Border { Height = 12 });
+                panel.Children.Add(Ui.Text("1.  Sign in on the page that opened in your browser. If you're already signed in there, it skips this.\n" +
+                    "2.  You'll land on a page saying \"This site can't be reached\". That's expected.\n" +
+                    "3.  Copy that page's address (click the address bar, then Ctrl+C). AppDock finishes the sign-in by itself.", 13, "Text", wrap: true));
+                panel.Children.Add(new Border { Height = 14 });
+                panel.Children.Add(Ui.Text("Or paste the address here:", 12, "Muted"));
+                panel.Children.Add(new Border { Height = 6 });
+                panel.Children.Add(paste);
+                panel.Children.Add(new Border { Height = 10 });
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                panel.Children.Add(row);
+                panel.Children.Add(new Border { Height = 10 });
+                panel.Children.Add(status);
+                var grid = new Grid();
+                grid.Children.Add(wv);
+                grid.Children.Add(panel);
+                w.Content = grid;
+
+                bool done = false;
+                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+                void Finish(string url)
+                {
+                    url = (url ?? "").Trim();
+                    if (done || redirect == null || !url.StartsWith(redirect, StringComparison.OrdinalIgnoreCase) || !url.Contains("code=")) return;
+                    done = true; timer.Stop();
+                    try { if (Clipboard.ContainsText() && Clipboard.GetText().Trim() == url) Clipboard.Clear(); } catch { }  // the code is single-use; don't leave it around
+                    status.Text = "Signing in…";
+                    wv.CoreWebView2?.Navigate(url);  // the extension watches its sign-in tab for this address
+                    var t2 = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+                    t2.Tick += (s, a) => { t2.Stop(); status.Text = "Done. You can close this window."; };
+                    t2.Start();
+                }
+                timer.Tick += (s, a) => { try { if (Clipboard.ContainsText()) Finish(Clipboard.GetText()); } catch { } };
+                paste.TextChanged += (s, a) => Finish(paste.Text);
+                row.Children.Add(Ui.Btn("Open the page again", () => Ui.OpenExternal(authUrl)));
+                row.Children.Add(new Border { Width = 8 });
+                row.Children.Add(Ui.Btn("Cancel", () => w.Close()));
+                w.Closed += (s, a) => timer.Stop();
                 w.Show();
+
                 var opts = env.CreateCoreWebView2ControllerOptions();
                 opts.ProfileName = profileName;
                 await wv.EnsureCoreWebView2Async(env, opts);
-                wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                wv.CoreWebView2.DocumentTitleChanged += (s, a) => w.Title = string.IsNullOrWhiteSpace(wv.CoreWebView2.DocumentTitle) ? "Sign in" : wv.CoreWebView2.DocumentTitle;
-                // the extension closes the tab itself once it has the sign-in result
+                // the sign-in page itself goes to the browser, not this window
+                wv.CoreWebView2.NavigationStarting += (s, a) =>
+                {
+                    if (!done && !Icons.Host(a.Uri).EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) a.Cancel = true;
+                };
+                // the extension closes its sign-in tab once it has the result
                 wv.CoreWebView2.WindowCloseRequested += (s, a) => w.Close();
                 e.NewWindow = wv.CoreWebView2;
                 e.Handled = true;
+                Ui.OpenExternal(authUrl);
+                timer.Start();
             }
-            catch { e.Handled = false; }
+            catch { e.Handled = false; w?.Close(); }
             finally { deferral.Complete(); }
+        }
+
+        /// <summary>The address the sign-in page returns to, e.g. https://&lt;id&gt;.chromiumapp.org/</summary>
+        static string RedirectBase(string authUrl)
+        {
+            try
+            {
+                foreach (var part in new Uri(authUrl).Query.TrimStart('?').Split('&'))
+                {
+                    var kv = part.Split('=', 2);
+                    if (kv.Length == 2 && kv[0] == "redirect_uri")
+                    {
+                        var r = new Uri(Uri.UnescapeDataString(kv[1]));
+                        if (r.Host.EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) return "https://" + r.Host + "/";
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         /// <summary>True if the link goes to the website of an extension you added (e.g. grammarly.com).</summary>
