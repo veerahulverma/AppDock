@@ -88,6 +88,8 @@ namespace AppDock
         public struct Manifest
         {
             public string Name, Version, Popup, Options, Icon;
+            /// <summary>The extension's own websites: its homepage and the sites allowed to talk to it.</summary>
+            public List<string> Sites;
             public int ManifestVersion;
         }
 
@@ -111,7 +113,20 @@ namespace AppDock
                     ManifestVersion = r.TryGetProperty("manifest_version", out var mv) && mv.TryGetInt32(out var n) ? n : 0,
                     Popup = Str(Obj("action"), "default_popup") ?? Str(Obj("browser_action"), "default_popup"),
                     Options = Str(Obj("options_ui"), "page") ?? Str(r, "options_page"),
+                    Sites = new List<string>(),
                 };
+                var patterns = new List<string>();
+                if (Str(r, "homepage_url") is string home) patterns.Add(home);
+                if (r.TryGetProperty("externally_connectable", out var ec) && ec.TryGetProperty("matches", out var ms) && ms.ValueKind == JsonValueKind.Array)
+                    patterns.AddRange(ms.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()));
+                foreach (var pat in patterns)
+                {
+                    // "https://*.grammarly.com/*" -> "grammarly.com"
+                    var h = pat.Contains("://") ? pat.Substring(pat.IndexOf("://") + 3) : pat;
+                    h = h.Split('/')[0].Split(':')[0].TrimStart('*', '.').ToLowerInvariant();
+                    if (h.StartsWith("www.")) h = h.Substring(4);
+                    if (h.Contains('.') && !h.Contains('*') && h != "localhost" && !m.Sites.Contains(h)) m.Sites.Add(h);
+                }
                 if (r.TryGetProperty("icons", out var icons) && icons.ValueKind == JsonValueKind.Object)
                 {
                     var best = icons.EnumerateObject()
@@ -196,6 +211,9 @@ namespace AppDock
     /// <summary>A small window showing an extension's popup or options page, inside one app's profile.</summary>
     class ExtensionWindow : Window
     {
+        static bool IsWebLink(string uri) =>
+            uri != null && (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
         public ExtensionWindow(Window owner, CoreWebView2Environment env, string profileName, string url, string title, bool large)
         {
             Owner = owner;
@@ -217,6 +235,18 @@ namespace AppDock
                     wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
                     // A popup that asks to close itself (window.close) closes this window.
                     wv.CoreWebView2.WindowCloseRequested += (s, a) => Close();
+                    // Links from an extension (e.g. Grammarly's "Sign in") open in your default browser, not in AppDock.
+                    wv.CoreWebView2.NewWindowRequested += (s, a) =>
+                    {
+                        a.Handled = true;
+                        if (IsWebLink(a.Uri)) Ui.OpenExternal(a.Uri);
+                    };
+                    wv.CoreWebView2.NavigationStarting += (s, a) =>
+                    {
+                        if (!IsWebLink(a.Uri)) return;
+                        a.Cancel = true;
+                        Ui.OpenExternal(a.Uri);
+                    };
                     wv.CoreWebView2.Navigate(url);
                 }
                 catch (Exception ex) { Dialog.Info(this, "Couldn't open the extension", ex.Message); Close(); }
@@ -253,6 +283,17 @@ namespace AppDock
                 if (changed) settings.Save();
             }
             catch { }
+        }
+
+        /// <summary>True if the link goes to the website of an extension you added (e.g. grammarly.com).</summary>
+        bool IsExtensionSite(string uri)
+        {
+            if (string.IsNullOrEmpty(uri) || !uri.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
+            var host = Icons.Host(uri);
+            foreach (var e in settings.Extensions.Where(x => x.Enabled))
+                foreach (var site in ExtensionStore.ReadManifest(ExtensionStore.PathOf(e))?.Sites ?? new List<string>())
+                    if (host == site || host.EndsWith("." + site)) return true;
+            return false;
         }
 
         /// <summary>Applies the extension list to every awake app; sleeping apps catch up when they wake.</summary>

@@ -657,6 +657,15 @@ namespace AppDock
         void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e)
         {
             var uri = e.Uri ?? "";
+            // Links from an extension, or to an extension's own website (e.g. Grammarly sign-in), open in your browser.
+            string from = null;
+            try { from = e.OriginalSourceFrameInfo?.Source; } catch { }
+            if ((from != null && from.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) || IsExtensionSite(uri))
+            {
+                e.Handled = true;
+                if (uri.StartsWith("http", StringComparison.OrdinalIgnoreCase)) Ui.OpenExternal(uri);
+                return;
+            }
             // Sign-in popups stay inside AppDock so the login is kept for that app.
             if (settings.LinksInApp || uri == "" || uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) || Ui.IsSignInUrl(uri)) return;
             e.Handled = true;

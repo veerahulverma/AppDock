@@ -16,7 +16,7 @@ namespace AppDock
 {
     partial class MainWindow
     {
-        const string Version = "2.2.0";
+        const string Version = "2.2.1";
         ScrollViewer settingsScroll;
 
         static readonly (string Key, string Glyph, string Sub)[] Sections =
