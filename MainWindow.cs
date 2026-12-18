@@ -595,7 +595,7 @@ namespace AppDock
                 {
                     if (e.PermissionKind == CoreWebView2PermissionKind.Notifications) e.State = CoreWebView2PermissionState.Allow;
                 };
-                core.NewWindowRequested += (o, e) => OnNewWindow(e);
+                core.NewWindowRequested += (o, e) => OnNewWindow(e, o);
                 core.DocumentTitleChanged += (o, e) => UpdateBadge(v);
                 core.HistoryChanged += (o, e) => { if (v == current) UpdateHeader(); };
                 core.NavigationCompleted += (o, e) => { if (v == current) UpdateHeader(); };
@@ -654,12 +654,17 @@ namespace AppDock
             _ => CoreWebView2TrackingPreventionLevel.Balanced
         };
 
-        void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e)
+        void OnNewWindow(CoreWebView2NewWindowRequestedEventArgs e, object sender = null)
         {
             var uri = e.Uri ?? "";
             // Links from an extension, or to an extension's own website (e.g. Grammarly sign-in), open in your browser.
             string from = null;
             try { from = e.OriginalSourceFrameInfo?.Source; } catch { }
+            if (IsExtensionSignIn(uri))
+            {
+                var app = views.FirstOrDefault(x => x.Web?.CoreWebView2 != null && ReferenceEquals(x.Web.CoreWebView2, sender)) ?? current;
+                if (app != null && env != null) { OpenSignInWindow(this, env, "app_" + app.Config.Id, e); return; }
+            }
             if ((from != null && from.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) || IsExtensionSite(uri))
             {
                 e.Handled = true;

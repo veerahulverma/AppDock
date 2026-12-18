@@ -238,12 +238,13 @@ namespace AppDock
                     // Links from an extension (e.g. Grammarly's "Sign in") open in your default browser, not in AppDock.
                     wv.CoreWebView2.NewWindowRequested += (s, a) =>
                     {
+                        if (MainWindow.IsExtensionSignIn(a.Uri)) { MainWindow.OpenSignInWindow(Owner, env, profileName, a); return; }
                         a.Handled = true;
                         if (IsWebLink(a.Uri)) Ui.OpenExternal(a.Uri);
                     };
                     wv.CoreWebView2.NavigationStarting += (s, a) =>
                     {
-                        if (!IsWebLink(a.Uri)) return;
+                        if (!IsWebLink(a.Uri) || MainWindow.IsExtensionSignIn(a.Uri)) return;
                         a.Cancel = true;
                         Ui.OpenExternal(a.Uri);
                     };
@@ -283,6 +284,48 @@ namespace AppDock
                 if (changed) settings.Save();
             }
             catch { }
+        }
+
+        /// <summary>
+        /// An extension's own sign-in (Chrome's identity flow): the page sends its result to
+        /// https://&lt;extension-id&gt;.chromiumapp.org/, which only the browser running the extension can catch.
+        /// These pages must open inside AppDock, or the extension never gets signed in.
+        /// </summary>
+        internal static bool IsExtensionSignIn(string uri)
+        {
+            if (string.IsNullOrEmpty(uri)) return false;
+            if (Icons.Host(uri).EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) return true;
+            var q = Uri.UnescapeDataString(uri);
+            return q.IndexOf("redirect_uri=https://", StringComparison.OrdinalIgnoreCase) >= 0 && q.IndexOf(".chromiumapp.org", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>Opens an extension's sign-in page in a small AppDock window that shares the app's profile, so the extension sees the result.</summary>
+        internal static async void OpenSignInWindow(Window owner, CoreWebView2Environment env, string profileName, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            var deferral = e.GetDeferral();
+            try
+            {
+                var w = new Window
+                {
+                    Title = "Sign in", Width = 520, Height = 720, Owner = owner,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = owner?.Icon
+                };
+                w.SetResourceReference(Window.BackgroundProperty, "Bg");
+                var wv = new WebView2();
+                w.Content = wv;
+                w.Show();
+                var opts = env.CreateCoreWebView2ControllerOptions();
+                opts.ProfileName = profileName;
+                await wv.EnsureCoreWebView2Async(env, opts);
+                wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                wv.CoreWebView2.DocumentTitleChanged += (s, a) => w.Title = string.IsNullOrWhiteSpace(wv.CoreWebView2.DocumentTitle) ? "Sign in" : wv.CoreWebView2.DocumentTitle;
+                // the extension closes the tab itself once it has the sign-in result
+                wv.CoreWebView2.WindowCloseRequested += (s, a) => w.Close();
+                e.NewWindow = wv.CoreWebView2;
+                e.Handled = true;
+            }
+            catch { e.Handled = false; }
+            finally { deferral.Complete(); }
         }
 
         /// <summary>True if the link goes to the website of an extension you added (e.g. grammarly.com).</summary>
