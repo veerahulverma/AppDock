@@ -315,7 +315,7 @@ namespace AppDock
                 var redirect = RedirectBase(authUrl);
                 w = new Window
                 {
-                    Title = "Sign in with your browser", Width = 460, Height = 400, Owner = owner, ResizeMode = ResizeMode.NoResize,
+                    Title = "Sign in with your browser", Width = 460, Height = 400, Owner = owner, ResizeMode = ResizeMode.NoResize, Topmost = true,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = owner?.Icon
                 };
                 w.SetResourceReference(Window.BackgroundProperty, "Bg");
@@ -351,9 +351,10 @@ namespace AppDock
                     done = true; timer.Stop();
                     try { if (Clipboard.ContainsText() && Clipboard.GetText().Trim() == url) Clipboard.Clear(); } catch { }  // the code is single-use; don't leave it around
                     status.Text = "Signing in…";
+                    w.Activate();
                     wv.CoreWebView2?.Navigate(url);  // the extension watches its sign-in tab for this address
                     var t2 = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-                    t2.Tick += (s, a) => { t2.Stop(); status.Text = "Done. You can close this window."; };
+                    t2.Tick += (s, a) => { t2.Stop(); status.Text = "Signed in. Check it in Grammarly's window (puzzle piece in the header). You can close this window."; };
                     t2.Start();
                 }
                 timer.Tick += (s, a) => { try { if (Clipboard.ContainsText()) Finish(Clipboard.GetText()); } catch { } };
@@ -372,8 +373,13 @@ namespace AppDock
                 {
                     if (!done && !Icons.Host(a.Uri).EndsWith(".chromiumapp.org", StringComparison.OrdinalIgnoreCase)) a.Cancel = true;
                 };
-                // the extension closes its sign-in tab once it has the result
-                wv.CoreWebView2.WindowCloseRequested += (s, a) => w.Close();
+                // the extension closes its sign-in tab once it has the result: say so instead of vanishing
+                wv.CoreWebView2.WindowCloseRequested += (s, a) =>
+                {
+                    if (!done) { w.Close(); return; }
+                    status.Text = "Signed in. You can close this window and the browser tab.";
+                    w.Activate();
+                };
                 e.NewWindow = wv.CoreWebView2;
                 e.Handled = true;
                 Ui.OpenExternal(authUrl);
