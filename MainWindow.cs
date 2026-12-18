@@ -174,6 +174,9 @@ namespace AppDock
             actionButtons.Children.Add(HeaderBtn("\uE72E", "Lock (Ctrl+L)", LockFromUser));
             actionButtons.Children.Add(HeaderBtn("\uE710", "Add an app (Ctrl+N)", ShowCatalog));
             actionButtons.Children.Add(HeaderBtn("\uE71D", "My apps", ShowApps));
+            Button extBtn = null;
+            extBtn = HeaderBtn("\uEA86", "Extensions", () => ShowExtensionsMenu(extBtn));
+            actionButtons.Children.Add(extBtn);
             actionButtons.Children.Add(HeaderBtn("\uE713", "Settings (Ctrl+,)", () => ShowSettings()));
             Grid.SetColumn(actionButtons, 3);
             h.Children.Add(actionButtons);
@@ -523,6 +526,7 @@ namespace AppDock
                 var args = new List<string>();
                 if (!settings.HardwareAcceleration) args.Add("--disable-gpu");
                 if (args.Count > 0) opts.AdditionalBrowserArguments = string.Join(" ", args);
+                opts.AreBrowserExtensionsEnabled = true;
                 env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppSettings.Folder, "WebData"), opts);
             }
             catch (Exception ex)
@@ -584,6 +588,7 @@ namespace AppDock
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(Inject.Script);
                 await ApplyCss(v);
+                await SyncExtensions(core);
 
                 core.WebMessageReceived += (o, e) => OnWebMessage(v, e);
                 core.PermissionRequested += (o, e) =>
@@ -890,7 +895,7 @@ namespace AppDock
             UpdateHeader();
         }
 
-        static string ProfileDir(ServiceConfig c) => Path.Combine(AppSettings.Folder, "WebData", "EBWebView", "app_" + c.Id);
+        static string ProfileDir(ServiceConfig c) => Path.Combine(AppSettings.Folder, "WebData", "EBWebView", "WV2Profile_app_" + c.Id);
 
         static readonly string[] CacheFolders = { "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", Path.Combine("Service Worker", "CacheStorage"), Path.Combine("Service Worker", "ScriptCache") };
 

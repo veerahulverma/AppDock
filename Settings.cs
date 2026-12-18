@@ -52,6 +52,7 @@ namespace AppDock
     public class AppSettings
     {
         public List<ServiceConfig> Services { get; set; } = new List<ServiceConfig>();
+        public List<ExtensionConfig> Extensions { get; set; } = new List<ExtensionConfig>();
 
         // General
         public bool StartWithWindows { get; set; } = false;
@@ -104,6 +105,7 @@ namespace AppDock
                     var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
                     if (s != null)
                     {
+                        s.Extensions ??= new List<ExtensionConfig>();
                         s.Services ??= new List<ServiceConfig>();
                         return s;
                     }

@@ -88,6 +88,7 @@ namespace AppDock
                 content = sp;
             }
             var b = new Button { Content = content, Style = St(style) };
+            System.Windows.Automation.AutomationProperties.SetName(b, text ?? "");
             b.Click += (o, e) => click();
             return b;
         }
@@ -95,6 +96,7 @@ namespace AppDock
         public static Button IconBtn(string glyph, string tip, Action click, double size = 15)
         {
             var b = new Button { Content = Glyph(glyph, size), Style = St("Ghost"), ToolTip = tip };
+            System.Windows.Automation.AutomationProperties.SetName(b, tip ?? "");
             b.Click += (o, e) => click();
             return b;
         }

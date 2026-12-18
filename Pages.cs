@@ -16,7 +16,7 @@ namespace AppDock
 {
     partial class MainWindow
     {
-        const string Version = "2.1.0";
+        const string Version = "2.2.0";
         ScrollViewer settingsScroll;
 
         static readonly (string Key, string Glyph, string Sub)[] Sections =
@@ -24,6 +24,7 @@ namespace AppDock
             ("General", "\uE80F", "Startup, links, performance and backups."),
             ("Appearance", "\uE790", "Theme, colors and how the sidebar looks."),
             ("Notifications", "\uEA8F", "When and how AppDock tells you about new messages."),
+            ("Extensions", "\uEA86", "Chrome extensions like Grammarly, in all your apps."),
             ("Privacy & security", "\uE72E", "PIN lock, tracking protection and your data."),
             ("About", "\uE946", "Version, credits and keyboard shortcuts."),
         };
@@ -290,6 +291,7 @@ namespace AppDock
                 case "Appearance": AppearanceSection(p); break;
                 case "Notifications": NotificationsSection(p); break;
                 case "Apps": AppsSection(p); break;
+                case "Extensions": ExtensionsSection(p); break;
                 case "Privacy & security": PrivacySection(p); break;
                 case "About": AboutSection(p); break;
             }

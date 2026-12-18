@@ -8,6 +8,7 @@ All your messaging, email and work apps in one Windows app: WhatsApp, Telegram, 
 - **Separate logins.** Every app has its own storage, so accounts never mix.
 - **Custom notifications per app.** Your own sound, popup color, duration and quiet hours for each app, plus Do not disturb and global quiet hours.
 - **No account needed.** Nothing to sign up for, and no tracking.
+- **Chrome extensions.** Add extensions you already have in Chrome or Edge, like Grammarly, to every app. Open an extension's own window from the puzzle-piece button in the header.
 - **Dark and light mode.** Switches instantly from the header (Ctrl+Shift+T). Apps that have their own dark mode follow along.
 - **PIN lock.** Locks when AppDock starts, after a set time away, or on Ctrl+L.
 - **Sleeping apps.** Put apps you rarely use to sleep so they use no memory.
