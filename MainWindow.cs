@@ -1039,7 +1039,7 @@ namespace AppDock
             UpdateHeader();
         }
 
-        void ShowFromTray()
+        internal void ShowFromTray()
         {
             Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;

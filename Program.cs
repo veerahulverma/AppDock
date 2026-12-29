@@ -25,6 +25,7 @@ namespace AppDock
 
             if (!owned)
             {
+                if (SingleInstance.ShowRunning()) return;
                 MessageBox.Show("AppDock is already running. Look for its icon in the system tray.", "AppDock");
                 return;
             }
@@ -40,7 +41,8 @@ namespace AppDock
 
                 var settings = AppSettings.Load();
                 var win = new MainWindow(settings);
-                app.Run(win);
+                using (SingleInstance.Listen(() => app.Dispatcher.BeginInvoke(new Action(win.ShowFromTray))))
+                    app.Run(win);
             }
             finally
             {
