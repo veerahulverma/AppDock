@@ -2,6 +2,12 @@
 
 All your messaging, email and work apps in one Windows app: WhatsApp, Telegram, Gmail, Slack, X and 120+ more, each in its own tab.
 
+**[Download AppDock.exe](https://github.com/veerahulverma/AppDock/releases/latest/download/AppDock.exe)** (about 69 MB, Windows 10 or 11). Nothing to install: it is one file, so just double-click it.
+
+![AppDock with its gallery of apps: WhatsApp, Telegram, Discord, Slack and more](docs/add-an-app.png)
+
+If Windows SmartScreen warns about an unknown publisher, it is because the file isn't code-signed. Click **More info → Run anyway**, or [build it yourself](#build).
+
 ## Features
 
 - **Unlimited apps.** Pick from a gallery of 127 popular web apps or add any website. Add the same app more than once (for example, two WhatsApp accounts).
