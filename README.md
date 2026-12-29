@@ -50,7 +50,7 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 
 ## Where your data is kept
 
-Settings and logins are stored only on your PC, in `%APPDATA%\AppDock`. App logos are downloaded from Google's public icon service.
+Settings and logins are stored only on your PC, in `%APPDATA%\AppDock`. `settings.backup.json` holds the version before the last change; AppDock goes back to it if `settings.json` is damaged. App logos are downloaded from Google's public icon service.
 
 ## Author
 
