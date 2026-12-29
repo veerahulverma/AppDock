@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -45,6 +46,35 @@ namespace AppDock
             var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
             if (!GetLastInputInfo(ref info)) return TimeSpan.Zero;
             return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.dwTime));
+        }
+    }
+
+    /// <summary>Lets a second start of AppDock bring the window of the running one to the front.</summary>
+    static class SingleInstance
+    {
+        const string EventName = "AppDock.ShowWindow";
+        const int AnyProcess = -1;
+
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
+
+        /// <summary>Asks the running AppDock to show its window. False if it can't be reached.</summary>
+        public static bool ShowRunning()
+        {
+            try
+            {
+                using var signal = EventWaitHandle.OpenExisting(EventName);
+                AllowSetForegroundWindow(AnyProcess); // Windows lets only the program just started pass on the front place
+                return signal.Set();
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Calls show() every time another AppDock is started, until the result is disposed.</summary>
+        public static IDisposable Listen(Action show)
+        {
+            var signal = new EventWaitHandle(false, EventResetMode.AutoReset, EventName);
+            ThreadPool.RegisterWaitForSingleObject(signal, (o, timedOut) => show(), null, Timeout.Infinite, false);
+            return signal;
         }
     }
 
