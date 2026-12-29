@@ -96,22 +96,25 @@ namespace AppDock
 
         public static string FilePath => Path.Combine(Folder, "settings.json");
 
+        /// <summary>The settings as they were before the last save. Used when settings.json can't be read.</summary>
+        public static string BackupPath => Path.Combine(Folder, "settings.backup.json");
+
         public static AppSettings Load()
         {
-            try
+            if (File.Exists(FilePath))
             {
-                if (File.Exists(FilePath))
+                var s = Read(FilePath);
+                if (s != null) return s;
+
+                // Keep the damaged file for a look, and out of the way so that Save() can't copy it over the backup.
+                try { File.Move(FilePath, Path.Combine(Folder, "settings.damaged.json"), true); } catch { }
+                s = Read(BackupPath);
+                if (s != null)
                 {
-                    var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
-                    if (s != null)
-                    {
-                        s.Extensions ??= new List<ExtensionConfig>();
-                        s.Services ??= new List<ServiceConfig>();
-                        return s;
-                    }
+                    s.Save();
+                    return s;
                 }
             }
-            catch { /* fall back to defaults */ }
 
             var d = new AppSettings();
             d.Services.Add(new ServiceConfig { Name = "WhatsApp", Url = "https://web.whatsapp.com", Color = "#25D366", CatalogId = "whatsapp" });
@@ -120,13 +123,32 @@ namespace AppDock
             return d;
         }
 
+        /// <summary>The settings in a file, or null if it is missing or damaged.</summary>
+        static AppSettings Read(string path)
+        {
+            try
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path));
+                if (s == null) return null;
+                s.Extensions ??= new List<ExtensionConfig>();
+                s.Services ??= new List<ServiceConfig>();
+                return s;
+            }
+            catch { return null; }
+        }
+
         public void Save()
         {
             try
             {
                 Directory.CreateDirectory(Folder);
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+                using (var f = File.Create(tmp))
+                {
+                    JsonSerializer.Serialize(f, this, new JsonSerializerOptions { WriteIndented = true });
+                    f.Flush(true); // on the disk before it replaces the old file, so a power cut can't leave it empty
+                }
+                if (File.Exists(FilePath)) File.Copy(FilePath, BackupPath, true);
                 File.Move(tmp, FilePath, true);
             }
             catch { }
